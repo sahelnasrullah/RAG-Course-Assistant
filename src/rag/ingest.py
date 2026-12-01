@@ -40,18 +40,46 @@ class Line(NamedTuple):
     block: tuple  # (page, block_no): lines of one wrapped heading share a block
 
 
+GRADE_SCALE = {"AF": "A-F", "GU": "G-U"}  # the hyphen is missing in syllabi printed from bth.se
+
+
+def _table_rows(page: pymupdf.Page, table) -> list[str]:
+    """Turn a table into one text line per data row that repeats the column headers.
+
+    "Code | Module | Credit | Grade" + "2520 | Course Project | 3 credits | G-U"
+    becomes "Code: 2520 | Module: Course Project | Credit: 3 credits | Grade: G-U".
+    Cell text is read through the cell bounding boxes, so words keep their spaces
+    and cells that wrap over several lines stay in one row.
+    """
+    grid = []
+    for row in table.rows:
+        cells = []
+        for bbox in row.cells:
+            text = " ".join(page.get_text("text", clip=pymupdf.Rect(bbox)).split()) if bbox else ""
+            cells.append(GRADE_SCALE.get(text, text))
+        if any(cells):
+            grid.append(cells)
+    if len(grid) < 2:
+        return [" | ".join(r) for r in grid]
+    header, body = grid[0], grid[1:]
+    if not all(header):  # no usable header row: keep the plain cells
+        return [" | ".join(r) for r in grid]
+    return [" | ".join(f"{h}: {c}" for h, c in zip(header, r) if c) for r in body]
+
+
 def _lines(doc: pymupdf.Document):
     """Yield a Line for every text line in the doc.
 
-    Lines inside a detected table are merged into one "a | b | c" line per
-    row, so a table row stays together in a single chunk line.
+    Every table is replaced by one line per row ("Header: value | Header: value"),
+    so a table row stays together in a single chunk line.
     """
     for page in doc:
-        tables = [pymupdf.Rect(t.bbox) for t in page.find_tables().tables]
-        rows: dict[tuple[int, int], list] = {}  # (table_idx, y) -> [(x, text, size, bold)]
-        emitted: set[tuple[int, int]] = set()
+        tables = page.find_tables().tables
+        # find_tables() can report a bbox smaller than its cells, so test against the cells.
+        cells = [[pymupdf.Rect(c) for r in t.rows for c in r.cells if c] for t in tables]
+        emitted: set[int] = set()
+        pno = page.number + 1
 
-        page_lines = []
         for b_no, block in enumerate(page.get_text("dict")["blocks"]):
             for line in block.get("lines", []):
                 spans = [s for s in line["spans"] if s["text"].strip()]
@@ -61,32 +89,28 @@ def _lines(doc: pymupdf.Document):
                 size = max(s["size"] for s in spans)
                 bold = all(_is_bold(s) for s in spans)
                 bbox = pymupdf.Rect(line["bbox"])
-                t_idx = next((i for i, r in enumerate(tables) if r.contains(bbox)), None)
+                centre = pymupdf.Point((bbox.x0 + bbox.x1) / 2, (bbox.y0 + bbox.y1) / 2)
+                t_idx = next((i for i, rs in enumerate(cells) if any(centre in r for r in rs)), None)
                 if t_idx is None:
-                    page_lines.append(("line", text, size, bold, b_no))
-                    continue
-                # Group by vertical centre (4pt tolerance) to form table rows.
-                yc = (bbox.y0 + bbox.y1) / 2
-                key = next(
-                    (k for k in rows if k[0] == t_idx and abs(k[1] - yc) < 4),
-                    (t_idx, yc),
-                )
-                rows.setdefault(key, []).append((bbox.x0, text, size, bold))
-                page_lines.append(("row", key, size, False, None))
-
-        pno = page.number + 1
-        for kind, payload, size, bold, b_no in page_lines:
-            if kind == "line":
-                yield Line(pno, payload, size, bold, (pno, b_no))
-            elif payload not in emitted:
-                emitted.add(payload)
-                cells = [t for _, t, _, _ in sorted(rows[payload])]
-                yield Line(pno, " | ".join(cells), size, False, (pno, "table", payload))
+                    yield Line(pno, text, size, bold, (pno, b_no))
+                elif t_idx not in emitted:
+                    emitted.add(t_idx)  # emit the whole table where its first line appears
+                    for r_no, row in enumerate(_table_rows(page, tables[t_idx])):
+                        yield Line(pno, row, size, False, (pno, "table", t_idx, r_no))
 
 
 PAGE_NO = re.compile(r"^(page\s*)?\d+\s*(\(\d+\)|/\s*\d+|of\s+\d+)?$", re.I)
 TOC_LINE = re.compile(r"\.{5,}\s*\d*\s*$")  # "Introduction ........ 3"
 TOC_TITLE = re.compile(r"^ta\w* of contents$", re.I)  # also matches the "Tabel" typo
+# Footer of syllabi printed from bth.se: "DV2618 - Applied Artificial Intelligence - Blekinge Institute of Technology"
+# Browser print artefacts: truncated title "... - Blekinge Institut...", source URL, print timestamp.
+SYLLABUS_FOOTER = re.compile(
+    r"^(.+ - Blekinge Inst.*"
+    r"|https?://\S*\.\.\.|https?://bth\.azure-api\.net\S*"
+    r"|\d{1,2}/\d{1,2}/\d{2,4}, \d{1,2}:\d{2}( [AP]M)?)$"
+)
+# Heading of a syllabus without bold fonts: "4. Learning outcomes", "4.2. Competence and skills"
+NUMBERED_HEADING = re.compile(r"^(\d+(?:\.\d+)*)\.?\s+([A-Z].*)$")
 
 
 def _boilerplate(lines: list[Line], n_pages: int) -> set[str]:
@@ -109,47 +133,77 @@ def parse_sections(pdf_path: Path) -> list[dict]:
     repeated = _boilerplate(lines, len(doc))
     lines = [
         ln for ln in lines
-        if ln.text not in repeated and not PAGE_NO.match(ln.text) and not TOC_LINE.search(ln.text)
+        if ln.text not in repeated
+        and not PAGE_NO.match(ln.text)
+        and not TOC_LINE.search(ln.text)
+        and not SYLLABUS_FOOTER.match(ln.text)
     ]
 
     # Most common font size = body text.
     body_size = Counter(round(ln.size, 1) for ln in lines).most_common(1)[0][0]
 
-    sections, current = [], {"section": "Header", "page": 1, "lines": []}
-    parent = None
-    prev_block = None  # block of the previous line if it was a heading
-    for page, text, size, bold, block in lines:
-        # A heading is a short, fully bold line at least as large as body text.
-        # Bold "Label:" lines (e.g. "Course code:") are field labels, not headings.
-        is_heading = (
-            bold and size >= body_size - 0.1 and len(text) < 100 and not text.endswith(":")
-        )
-        if is_heading:
-            title = re.sub(r"\s+", " ", text)
-            if block == prev_block and not current["lines"]:
-                # Heading wrapped onto a second line: glue it to the previous one.
-                title = f"{current['section'].split(' > ')[-1]} {title}"
-                if parent and current["section"] == parent:
-                    parent = None
-            elif current["lines"]:
-                sections.append(current)
-            # "3.1. Objective" is a subsection of the last unnumbered heading.
-            if re.match(r"^\d+(\.\d+)*\.?\s", title) and parent:
-                name = f"{parent} > {title}"
-            else:
-                parent, name = title, title
-            current = {"section": name, "page": page, "lines": []}
-        else:
-            current["lines"].append(text)
-        prev_block = block if is_heading else None
-    if current["lines"]:
-        sections.append(current)
+    sections = _split_sections(lines, body_size, numbered=False)
+    if len(sections) < 3:
+        # No bold headings (e.g. syllabi printed from bth.se): fall back to numbered headings.
+        sections = _split_sections(lines, body_size, numbered=True)
 
     return [
         {"section": s["section"], "page": s["page"], "text": "\n".join(s["lines"])}
         for s in sections
         if not TOC_TITLE.match(s["section"])
     ]
+
+
+def _split_sections(lines: list[Line], body_size: float, numbered: bool) -> list[dict]:
+    """Group lines under headings.
+
+    numbered=False: a heading is a short bold line (the layout of the DV2658 syllabus
+    and the regulations). numbered=True: a heading is a short line that starts with a
+    section number such as "4. Learning outcomes" or "4.2 Competence and skills".
+    """
+    sections, current = [], {"section": "Header", "page": 1, "lines": []}
+    parent = None
+    prev_block = None  # block of the previous line if it was a heading
+    for page, text, size, bold, block in lines:
+        if numbered:
+            m = NUMBERED_HEADING.match(text)
+            is_heading = bool(m) and len(text) < 100 and not text.endswith((".", ",", ":", ";"))
+        else:
+            # A heading is a short, fully bold line at least as large as body text.
+            # Bold "Label:" lines (e.g. "Course code:") are field labels, not headings.
+            is_heading = (
+                bold and size >= body_size - 0.1 and len(text) < 100 and not text.endswith(":")
+            )
+        if is_heading:
+            title = re.sub(r"\s+", " ", text)
+            if numbered:
+                number, rest = m.group(1), m.group(2)
+                if "." in number:  # "3.1 Objective" belongs to the last top-level heading
+                    name = f"{parent} > {number} {rest}" if parent else f"{number} {rest}"
+                else:  # "3. Objective and content" -> "Objective and content"
+                    parent, name = rest, rest
+                if current["lines"]:
+                    sections.append(current)
+            else:
+                if block == prev_block and not current["lines"]:
+                    # Heading wrapped onto a second line: glue it to the previous one.
+                    title = f"{current['section'].split(' > ')[-1]} {title}"
+                    if parent and current["section"] == parent:
+                        parent = None
+                elif current["lines"]:
+                    sections.append(current)
+                # "3.1. Objective" is a subsection of the last unnumbered heading.
+                if re.match(r"^\d+(\.\d+)*\.?\s", title) and parent:
+                    name = f"{parent} > {title}"
+                else:
+                    parent, name = title, title
+            current = {"section": name, "page": page, "lines": []}
+        else:
+            current["lines"].append(text)
+        prev_block = block if is_heading else None
+    if current["lines"]:
+        sections.append(current)
+    return sections
 
 
 # ---------------------------------------------------------------- chunking

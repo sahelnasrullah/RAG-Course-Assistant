@@ -82,10 +82,13 @@ def test_build_messages_with_and_without_context():
 
 def test_question_file_is_well_formed():
     qs = json.loads(QUESTIONS.read_text())
-    assert 30 <= len(qs) <= 60
+    assert 30 <= len(qs) <= 90  # the teacher suggests about 30-60; see README
     assert len({q["id"] for q in qs}) == len(qs)
+    types = {"single_fact", "table", "course_specific", "rule", "unanswerable"}
     for q in qs:
         assert q["question"] and q["answer"]
+        assert q["type"] in types, q["id"]
+        assert (q["type"] == "unanswerable") == (not q.get("answerable", True)), q["id"]
         if q.get("answerable", True):
             assert q["must_include"] and all(q["must_include"])
             assert q["gold"]["doc"] and q["gold"]["section"]

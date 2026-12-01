@@ -28,8 +28,9 @@ def test_syllabus_headings_become_sections():
 
 def test_exam_table_rows_stay_together():
     text = sections(SYLLABUS)["Assessment and grading"]["text"]
-    assert "2510 | Assignment | 3 credits | A-F" in text
-    assert "2520 | Course Project | 3 credits | G-U" in text
+    # Every row repeats the column headers, so a row is understandable on its own.
+    assert "Code: 2510 | Module: Assignment | Credit: 3 credits | Grade: A-F" in text
+    assert "Code: 2520 | Module: Course Project | Credit: 3 credits | Grade: G-U" in text
 
 
 def test_section_page_numbers():
@@ -82,3 +83,29 @@ def test_split_text_respects_size_and_overlap():
 @pytest.mark.parametrize("pdf", [SYLLABUS, RULES, MODES])
 def test_every_document_produces_chunks(pdf):
     assert len(chunk_pdf(pdf)) >= 10
+
+
+# Syllabi printed from bth.se: numbered (not bold) headings, wrapped table cells.
+WEB_SYLLABI = sorted(DATA.glob("*Blekinge Institute of Technology.pdf"))
+
+
+@pytest.mark.skipif(not WEB_SYLLABI, reason="no web-printed syllabi in data/")
+@pytest.mark.parametrize("pdf", WEB_SYLLABI, ids=lambda p: p.name[:6])
+def test_web_syllabus_is_split_into_sections(pdf):
+    s = sections(pdf)
+    assert len(s) >= 12
+    for expected in ["Decision", "Learning activities", "Assessment and grading"]:
+        assert expected in s
+    for x in s.values():  # running footer / browser print artefacts removed
+        assert " - Blekinge Institut" not in x["text"]
+        assert "azure-api" not in x["text"]
+
+
+@pytest.mark.skipif(not WEB_SYLLABI, reason="no web-printed syllabi in data/")
+@pytest.mark.parametrize("pdf", WEB_SYLLABI, ids=lambda p: p.name[:6])
+def test_web_syllabus_table_rows_repeat_headers(pdf):
+    lines = sections(pdf)["Assessment and grading"]["text"].split("\n")
+    rows = [ln for ln in lines if ln.startswith("Code: ")]
+    assert rows
+    for row in rows:
+        assert "Module: " in row and "Credit: " in row and row.endswith(("Grade: A-F", "Grade: G-U"))
