@@ -264,9 +264,10 @@ def cmd_report(args) -> None:
     lines = ["# Generation results\n"]
     table = [
         "| Run | System | Correct (auto, answerable) | Key-fact recall | Refused unanswerable "
-        "| Correct (judge, all) | Faithful (judge) | Avg latency |",
-        "|---|---|---|---|---|---|---|---|",
+        "| False refusal (answerable) | Correct (judge, all) | Faithful (judge) | Avg latency |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
+
     details = []
     citation_table = [
         "\n## Citation evaluation (answerable RAG questions)\n",
@@ -283,11 +284,13 @@ def cmd_report(args) -> None:
             una = [r for r in rs if not qs[r["id"]].get("answerable", True)]
             judged = [r for r in rs if "judge" in r]
             recall = sum(keyfact_recall(r["answer"], qs[r["id"]]["must_include"]) for r in ans)
+            recall_display = f"{recall / len(ans):.2f}" if ans else "-"
             table.append(
                 f"| {path.stem} (`{rs[0]['model']}`) | {'RAG' if system == 'rag' else 'LLM only'} "
                 f"| {_pct([auto_correct(qs[r['id']], r['answer']) for r in ans])} "
-                f"| {recall / len(ans):.2f} "
+                f"| {recall_display} "
                 f"| {_pct([is_refusal(r['answer']) for r in una])} "
+                f"| {_pct([is_refusal(r['answer']) for r in ans])} "
                 f"| {_pct([r['judge'].get('correct') for r in judged])} "
                 f"| {_pct([r['judge'].get('faithful') for r in judged]) if system == 'rag' else 'n/a'} "
                 f"| {sum(r['latency_s'] for r in rs) / len(rs):.1f}s |"
@@ -340,8 +343,11 @@ def cmd_report(args) -> None:
     lines.append(
         "\nCorrect (auto): every key fact from `questions.json` appears in the answer. "
         "Refused unanswerable: share of the unanswerable questions where the system said it "
-        "could not find / does not know the answer. Judge columns: graded by Gemini against the "
-        "reference answer (correct) and the retrieved context (faithful)."
+        "could not find / does not know the answer. "
+        "False refusal: share of answerable questions incorrectly refused "
+        "(lower is better). "
+        "Judge columns: graded by Gemini against the reference answer "
+        "(correct) and the retrieved context (faithful)."
     )
 
     lines += citation_table
@@ -357,9 +363,11 @@ def cmd_report(args) -> None:
         "are excluded."
     )
 
-    (RESULTS / "summary.md").write_text("\n".join(lines + details) + "\n")
+    (RESULTS / "summary.md").write_text(
+        "\n".join(lines + details) + "\n",
+        encoding="utf-8",
+    )
     print("\n".join(lines))
-
 
 def main() -> None:
     p = argparse.ArgumentParser()

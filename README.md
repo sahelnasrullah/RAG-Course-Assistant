@@ -305,3 +305,30 @@ Final comparisons require complete coverage.
 Limitations include dependence on verified gold references,
 strict citation formatting and the reliability of the LLM
 judge. Multiple cited passages are assessed jointly.
+
+## False-refusal rate
+
+False-refusal rate measures how often the system refuses
+to answer a question whose answer exists in the knowledge
+source.
+
+False-refusal rate = refused answerable questions /
+all answerable questions.
+
+The existing refusal-detection function is used consistently
+for both answerable and unanswerable questions.
+
+The report includes both metrics:
+
+- Correct refusal rate on unanswerable questions (higher is better).
+- False-refusal rate on answerable questions (lower is better).
+
+Both metrics are reported for RAG and LLM-only systems,
+including the number of refusals and the denominator.
+
+When a question category is empty, the corresponding rate
+is reported as unavailable rather than zero.
+
+Refusal detection is phrase-based and may occasionally
+misclassify partially answered questions or qualified answers.
+Correctness is evaluated separately.
