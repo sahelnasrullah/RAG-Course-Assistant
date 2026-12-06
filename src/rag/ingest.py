@@ -222,25 +222,74 @@ def split_text(text: str, size: int, overlap: int) -> list[str]:
     return pieces
 
 
+
+def _document_label(pdf_path: Path, sections: list[dict]) -> str:
+    """Use the official course identity from the syllabus header."""
+
+    header = next(
+        (s["text"] for s in sections if s["section"] == "Header"),
+        "",
+    )
+
+    lines = [
+        line.strip()
+        for line in header.splitlines()
+        if line.strip()
+    ]
+
+    # Regulations do not have a course code or course name.
+    if "COURSE SYLLABUS" not in lines:
+        if re.match(r"^[A-Z]{2}\d{4}", pdf_path.stem):
+            raise ValueError(
+                f"Missing syllabus header in {pdf_path.name}"
+            )
+
+        return pdf_path.stem.replace("_", " ")
+
+    # The English course name follows the syllabus heading.
+    title_index = lines.index("COURSE SYLLABUS") + 1
+
+    # Extract the official course code.
+    code = re.search(
+        r"^Course code:\s*([A-Z]{2}\d{4})\b",
+        header,
+        re.MULTILINE,
+    )
+
+    if not code or title_index >= len(lines):
+        raise ValueError(
+            f"Missing course code or name in {pdf_path.name}"
+        )
+
+    return f"{code.group(1)} {lines[title_index]}"
+
+
 def chunk_pdf(pdf_path: Path) -> list[Chunk]:
-    # "DV2658_syllabus.pdf" -> "DV2658 syllabus": name files meaningfully.
-    doc_label = pdf_path.stem.replace("_", " ")
+    sections = parse_sections(pdf_path)
+    doc_label = _document_label(pdf_path, sections)
+
     chunks = []
-    for s_idx, sec in enumerate(parse_sections(pdf_path)):
+
+    for s_idx, sec in enumerate(sections):
         for p_idx, piece in enumerate(
-            split_text(sec["text"], config.CHUNK_SIZE, config.CHUNK_OVERLAP)
+            split_text(
+                sec["text"],
+                config.CHUNK_SIZE,
+                config.CHUNK_OVERLAP,
+            )
         ):
             chunks.append(
                 Chunk(
                     id=f"{pdf_path.stem}:{s_idx}:{p_idx}",
-                    # Document + section title in the text help both embeddings and BM25.
                     text=f"[{doc_label} | {sec['section']}]\n{piece}",
                     source=pdf_path.name,
                     section=sec["section"],
                     page=sec["page"],
                 )
             )
+
     return chunks
+
 
 
 # ---------------------------------------------------------------- indexing

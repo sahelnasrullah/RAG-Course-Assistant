@@ -59,7 +59,9 @@ def test_chunks_carry_document_and_section():
     assessment = [c for c in chunks if c.section == "Assessment and grading"]
     assert len(assessment) == 1
     c = assessment[0]
-    assert c.text.startswith("[DV2658 syllabus | Assessment and grading]")
+    assert c.text.startswith(
+        "[DV2658 Generative Artificial Intelligence | Assessment and grading]"
+    )
     assert c.source == "DV2658_syllabus.pdf"
     assert len({ch.id for ch in chunks}) == len(chunks)  # ids are unique
 
@@ -109,3 +111,40 @@ def test_web_syllabus_table_rows_repeat_headers(pdf):
     assert rows
     for row in rows:
         assert "Module: " in row and "Credit: " in row and row.endswith(("Grade: A-F", "Grade: G-U"))
+
+@pytest.mark.parametrize("code, name", [
+    ("DV2658", "Generative Artificial Intelligence"),
+    ("DV2618", "Applied Artificial Intelligence"),
+    ("DV2646", "Deep Machine Learning"),
+    ("MS1415", "Robust Methods"),
+    ("MS2506", "Bayesian Statistics"),
+    ("PA2595", "Machine Learning Engineering"),
+])
+def test_course_identity_in_every_chunk(code, name):
+    pdfs = list(DATA.glob(f"{code}*.pdf"))
+
+    assert len(pdfs) == 1
+
+    chunks = chunk_pdf(pdfs[0])
+
+    assert chunks
+
+    for chunk in chunks:
+        assert chunk.text.startswith(
+            f"[{code} {name} | {chunk.section}]\n"
+        )
+
+        assert chunk.source == pdfs[0].name
+
+
+@pytest.mark.parametrize("pdf", [RULES, MODES])
+def test_regulation_chunk_labels_preserved(pdf):
+    chunks = chunk_pdf(pdf)
+
+    assert chunks
+
+    for chunk in chunks:
+        assert chunk.text.startswith(
+            f"[{pdf.stem.replace('_', ' ')} | {chunk.section}]\n"
+        )
+
