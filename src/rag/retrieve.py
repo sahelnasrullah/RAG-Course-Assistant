@@ -37,7 +37,10 @@ class Retriever:
         if not chunks_file.exists():
             raise SystemExit("No index found. Run: rag ingest")
 
-        self.chunks = {c["id"]: c for c in json.loads(chunks_file.read_text())}
+        self.chunks = {
+            c["id"]: c
+            for c in json.loads(chunks_file.read_text(encoding="utf-8"))
+        }
         self.ids = list(self.chunks)
         self.bm25 = BM25Okapi([_tokenize(self.chunks[i]["text"]) for i in self.ids])
         self.col = chromadb.PersistentClient(path=str(index_dir)).get_collection(

@@ -37,17 +37,27 @@ RESULTS = ROOT / "eval" / "results"
 
 
 def load_questions(limit: int | None = None) -> list[dict]:
-    qs = json.loads(QUESTIONS.read_text())
+    qs = json.loads(QUESTIONS.read_text(encoding="utf-8"))
     return qs[:limit] if limit else qs
 
-
 def read_rows(path: Path) -> list[dict]:
-    return [json.loads(l) for l in path.read_text().splitlines() if l.strip()] if path.exists() else []
+    if not path.exists():
+        return []
 
+    return [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
 
 def write_rows(path: Path, rows: list[dict]) -> None:
-    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
-
+    path.write_text(
+        "".join(
+            json.dumps(r, ensure_ascii=False) + "\n"
+            for r in rows
+        ),
+        encoding="utf-8",
+    )
 
 # ---------------------------------------------------------------- retrieval
 
@@ -135,7 +145,8 @@ def cmd_retrieval(args) -> None:
     RESULTS.mkdir(parents=True, exist_ok=True)
 
     (RESULTS / "retrieval.md").write_text(
-        "\n".join(lines) + "\n"
+        "\n".join(lines) + "\n",
+        encoding="utf-8",
     )
 
     print("\n".join(lines))

@@ -325,7 +325,8 @@ def build_index(data_dir: Path = config.DATA_DIR, index_dir: Path = config.INDEX
 
     # Plain copy of the chunks for BM25 and for inspection.
     (index_dir / "chunks.json").write_text(
-        json.dumps([asdict(c) for c in chunks], indent=2, ensure_ascii=False)
+        json.dumps([asdict(c) for c in chunks], indent=2, ensure_ascii=False),
+        encoding="utf-8",
     )
     print(f"Index written to {index_dir}")
     return chunks
