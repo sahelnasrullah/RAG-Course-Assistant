@@ -73,7 +73,7 @@ class HFGenerator:
     def __call__(self, messages: list[dict]) -> str:
         inputs = self.tok.apply_chat_template(
             messages, add_generation_prompt=True, return_tensors="pt", return_dict=True
-        ).to(self.model.device)        
+        ).to(self.model.device)
         # Temperature 0: greedy decoding, with no sampling.
         # Do not pass temperature=0 to Hugging Face sampling.
         with self.torch.no_grad():
