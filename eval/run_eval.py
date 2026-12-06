@@ -258,6 +258,79 @@ def _pct(xs: list) -> str:
     xs = [x for x in xs if x is not None]
     return f"{100 * sum(xs) / len(xs):.0f}% ({sum(xs):.0f}/{len(xs)})" if xs else "-"
 
+QUESTION_TYPES = (
+    "single_fact",
+    "table",
+    "course_specific",
+    "rule",
+    "unanswerable",
+)
+
+
+def question_type(question: dict) -> str:
+    kind = question.get("type")
+    return kind if kind in QUESTION_TYPES else "unclassified"
+
+
+def per_type_rows(
+    run: str,
+    system: str,
+    rows: list[dict],
+    qs: dict,
+) -> list[str]:
+    """Report correctness and coverage for each question category."""
+
+    types = list(QUESTION_TYPES)
+
+    if any(question_type(q) == "unclassified" for q in qs.values()):
+        types.append("unclassified")
+
+    lines = []
+
+    for kind in types:
+        group = [
+            r for r in rows
+            if question_type(qs[r["id"]]) == kind
+        ]
+
+        expected = sum(
+            question_type(q) == kind
+            for q in qs.values()
+        )
+
+        answerable = [
+            r for r in group
+            if qs[r["id"]].get("answerable", True)
+        ]
+
+        unanswerable = [
+            r for r in group
+            if not qs[r["id"]].get("answerable", True)
+        ]
+
+        judged = [
+            (r.get("judge") or {}).get("correct")
+            for r in group
+        ]
+
+        judged = [
+            score for score in judged
+            if score in (0, 1)
+        ]
+
+        auto = [
+            auto_correct(qs[r["id"]], r["answer"])
+            for r in group
+        ]
+
+        lines.append(
+            f"| {run} | {system} | {kind} | {len(group)}/{expected} "
+            f"| {_pct(auto)} | {_pct(judged)} | {len(judged)}/{len(group)} "
+            f"| {_pct([is_refusal(r['answer']) for r in answerable])} "
+            f"| {_pct([is_refusal(r['answer']) for r in unanswerable])} |"
+        )
+
+    return lines
 
 def cmd_report(args) -> None:
     qs = {q["id"]: q for q in load_questions()}
@@ -274,7 +347,31 @@ def cmd_report(args) -> None:
         "| Run | Citation match | Citation accuracy (judge) | Scored / eligible |",
         "|---|---|---|---|",
     ]
-    for path in sorted(RESULTS.glob("*.jsonl")):
+
+    type_table = [
+        "\n## Correctness by question type\n",
+        "| Run | System | Type | Generated / expected | Auto correct | Judge correct | Judged / generated | False refusal | Correct refusal |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+
+    tags = getattr(args, "tag", None)
+    paths = sorted(RESULTS.glob("*.jsonl"))
+
+    if tags:
+        paths = [
+            path for path in paths
+            if path.stem in tags
+        ]
+
+        missing = set(tags) - {path.stem for path in paths}
+
+        if missing:
+            raise SystemExit(
+                f"Missing result tags: {', '.join(sorted(missing))}"
+            )
+
+    for path in paths:
+
         rows = read_rows(path)
         for system in ("rag", "norag"):
             rs = [r for r in rows if r["system"] == system]
@@ -295,6 +392,13 @@ def cmd_report(args) -> None:
                 f"| {_pct([r['judge'].get('faithful') for r in judged]) if system == 'rag' else 'n/a'} "
                 f"| {sum(r['latency_s'] for r in rs) / len(rs):.1f}s |"
             )
+
+            type_table.extend(per_type_rows(
+                path.stem,
+                "RAG" if system == "rag" else "LLM only",
+                rs,
+                qs,
+            ))
 
             if system == "rag":
                 eligible = [
@@ -350,6 +454,17 @@ def cmd_report(args) -> None:
         "(correct) and the retrieved context (faithful)."
     )
 
+    lines += type_table
+
+    lines.append(
+        "\nPer-type auto correctness uses key facts for answerable questions "
+        "and correct refusals for unanswerable questions. Judge correctness "
+        "uses scored answers only. Generated/expected and judged/generated "
+        "show coverage. A dash means not applicable or no scored answers. "
+        "Unclassified questions require dataset review."
+    )
+
+
     lines += citation_table
 
     lines.append(
@@ -381,6 +496,14 @@ def main() -> None:
             sp.add_argument("--systems", default="rag,norag")
             sp.add_argument("-k", type=int, default=config.TOP_K)
             sp.add_argument("--mode", default=config.RETRIEVAL_MODE)
+
+        if name == "report":
+            sp.add_argument(
+                "--tag",
+                action="append",
+                help="include only this result tag (repeatable)",
+            )
+
         if name == "judge":
             sp.add_argument("--force", action="store_true", help="re-grade already judged rows")
     args = p.parse_args()

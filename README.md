@@ -332,3 +332,39 @@ is reported as unavailable rather than zero.
 Refusal detection is phrase-based and may occasionally
 misclassify partially answered questions or qualified answers.
 Correctness is evaluated separately.
+
+## Evaluation by question type
+
+Generation results are reported separately for the five
+question categories defined in the evaluation dataset:
+
+- Single-fact questions.
+- Table questions.
+- Course-specific questions.
+- Rule questions.
+- Unanswerable questions.
+
+For each model and system, the report includes automatic
+correctness, LLM-judge correctness, generation coverage,
+judge coverage and applicable refusal rates.
+
+Automatic correctness uses key-fact matching for answerable
+questions and correct-refusal detection for unanswerable
+questions.
+
+Questions with missing or unexpected categories are reported
+as unclassified and require dataset review.
+
+Categories without generated or judged answers are reported
+as unavailable, rather than receiving a misleading zero score.
+
+Results from specific experiments can be selected using:
+
+`python eval/run_eval.py report --tag final_qwen3b --tag final_qwen7b`
+
+The tag option is repeatable. Final comparisons must use
+the same verified question set, document collection, prompts
+and experimental settings.
+
+Coverage should be complete before final model comparisons
+are made.
