@@ -21,11 +21,15 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from rag import config  # noqa: E402
 from rag.evaluation import (  # noqa: E402
+    CITATION_POLICY,
     auto_correct,
+    cited_evidence,
     course_retrieval_status,
     gold_rank,
     is_refusal,
     keyfact_recall,
+    score_citation_support,
+    strip_citations,
 )
 
 QUESTIONS = ROOT / "eval" / "questions.json"
@@ -165,6 +169,7 @@ def cmd_generate(args) -> None:
                 "latency_s": round(time.time() - t, 1),
                 "retrieved": [c["id"] for c in chunks] if chunks else None,
                 "context": format_context(chunks) if chunks else None,
+                "citation_policy": CITATION_POLICY if system == "rag" else None,
                 "gold_rank": gold_rank(q, chunks) if chunks else None,
             }
             rows.append(row)
@@ -173,31 +178,80 @@ def cmd_generate(args) -> None:
 
 
 # ---------------------------------------------------------------- judge
+
 def cmd_judge(args) -> None:
     from rag.evaluation import GeminiJudge
 
     config.load_dotenv()
+
     key = os.getenv("GEMINI_API_KEY")
+
     if not key:
-        raise SystemExit("Set GEMINI_API_KEY (environment or .env) to use the judge.")
+        raise SystemExit(
+            "Set GEMINI_API_KEY (environment or .env) to use the judge."
+        )
+
     judge = GeminiJudge(key, config.JUDGE_MODEL)
 
     out = RESULTS / f"{args.tag}.jsonl"
     rows = read_rows(out)
-    qs = {q["id"]: q for q in load_questions()}
-    for row in rows:
-        if "judge" in row and not args.force:
-            continue
-        q = qs[row["id"]]
-        try:
-            row["judge"] = judge.grade(q["question"], q["answer"], row["answer"], row["context"])
-            row["judge"]["model"] = judge.model
-        except Exception as e:  # keep going; the row is retried on the next run
-            print(f"[{row['id']}/{row['system']}] judge failed: {e}", flush=True)
-            continue
-        write_rows(out, rows)
-        print(f"[{row['id']}/{row['system']}] {row['judge']}", flush=True)
 
+    qs = {q["id"]: q for q in load_questions()}
+
+    for row in rows:
+        q = qs[row["id"]]
+
+        needs_citation = (
+            row["system"] == "rag"
+            and q.get("answerable", True)
+            and row.get("citation_policy") == CITATION_POLICY
+        )
+
+        if not args.force and "judge" in row and (
+            not needs_citation or "citation_accuracy" in row
+        ):
+            continue
+
+        try:
+            if args.force or "judge" not in row:
+                row.pop("citation_accuracy", None)
+                row.pop("citation_judge_model", None)
+
+                row["judge"] = judge.grade(
+                    q["question"],
+                    q["answer"],
+                    strip_citations(row["answer"]),
+                    row["context"],
+                )
+
+                row["judge"]["model"] = judge.model
+
+            if needs_citation:
+                row["citation_accuracy"] = score_citation_support(
+                    q,
+                    row["answer"],
+                    row["context"],
+                    judge,
+                )
+
+                row["citation_judge_model"] = judge.model
+
+        except Exception as e:
+            write_rows(out, rows)
+
+            print(
+                f"[{row['id']}/{row['system']}] judge failed: {e}",
+                flush=True,
+            )
+
+            continue
+
+        write_rows(out, rows)
+
+        print(
+            f"[{row['id']}/{row['system']}] {row['judge']}",
+            flush=True,
+        )
 
 # ---------------------------------------------------------------- report
 def _pct(xs: list) -> str:
@@ -214,6 +268,11 @@ def cmd_report(args) -> None:
         "|---|---|---|---|---|---|---|---|",
     ]
     details = []
+    citation_table = [
+        "\n## Citation evaluation (answerable RAG questions)\n",
+        "| Run | Citation match | Citation accuracy (judge) | Scored / eligible |",
+        "|---|---|---|---|",
+    ]
     for path in sorted(RESULTS.glob("*.jsonl")):
         rows = read_rows(path)
         for system in ("rag", "norag"):
@@ -233,6 +292,35 @@ def cmd_report(args) -> None:
                 f"| {_pct([r['judge'].get('faithful') for r in judged]) if system == 'rag' else 'n/a'} "
                 f"| {sum(r['latency_s'] for r in rs) / len(rs):.1f}s |"
             )
+
+            if system == "rag":
+                eligible = [
+                    r for r in ans
+                    if r.get("citation_policy") == CITATION_POLICY
+                ]
+
+                matches = [
+                    cited_evidence(
+                        qs[r["id"]],
+                        r["answer"],
+                        r["context"],
+                    ) is not None
+                    for r in eligible
+                ]
+
+                scores = [
+                    r.get("citation_accuracy")
+                    for r in eligible
+                ]
+
+                scored = sum(s is not None for s in scores)
+
+                citation_table.append(
+                    f"| {path.stem} | {_pct(matches)} "
+                    f"| {_pct(scores)} "
+                    f"| {scored}/{len(eligible)} |"
+                )
+
         details.append(f"\n## {path.stem}: per-question answers\n")
         details.append("| ID | Question | RAG answer | LLM-only answer |")
         details.append("|---|---|---|---|")
@@ -255,6 +343,20 @@ def cmd_report(args) -> None:
         "could not find / does not know the answer. Judge columns: graded by Gemini against the "
         "reference answer (correct) and the retrieved context (faithful)."
     )
+
+    lines += citation_table
+
+    lines.append(
+        "\nCitation match checks exact retrieved citation headers "
+        "and the gold document/section. "
+        "Citation accuracy additionally requires correctness and "
+        "faithfulness when the judge sees only the cited passages. "
+        "Missing or invalid citations and false refusals score zero. "
+        "Unjudged rows are excluded from the accuracy denominator; "
+        "report coverage. Legacy runs and the LLM-only baseline "
+        "are excluded."
+    )
+
     (RESULTS / "summary.md").write_text("\n".join(lines + details) + "\n")
     print("\n".join(lines))
 

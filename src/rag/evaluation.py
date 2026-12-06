@@ -61,17 +61,23 @@ def contains_phrase(text: str, phrase: str) -> bool:
         pattern += r"(?![\w])"
     return re.search(pattern, normalize(text)) is not None
 
-
 def keyfact_recall(answer: str, must_include: list[list[str]]) -> float:
-    """Fraction of key facts present. Each fact is a list of accepted alternatives."""
+    """Fraction of key facts present, excluding citation metadata."""
+
+    answer = strip_citations(answer)
+
     if not must_include:
         return 1.0
-    hits = sum(any(contains_phrase(answer, alt) for alt in fact) for fact in must_include)
+
+    hits = sum(
+        any(contains_phrase(answer, alt) for alt in fact)
+        for fact in must_include
+    )
+
     return hits / len(must_include)
 
-
 def is_refusal(answer: str) -> bool:
-    ans = normalize(answer)
+    ans = normalize(strip_citations(answer))
     return any(m in ans for m in REFUSAL_MARKERS)
 
 
@@ -132,6 +138,111 @@ def course_retrieval_status(item: dict, chunks: list[dict]) -> str | None:
         "correct_course"
         if actual == expected
         else "wrong_course"
+    )
+
+# Complete citation format produced by format_context().
+CITATION_RE = re.compile(
+    r"\[(?P<number>\d+)\] \(source: (?P<source>[^\n]+?), "
+    r"page (?P<page>\d+), section: "
+    r"(?P<section>(?:[^()\n]|\([^()\n]*\))+)\)"
+)
+
+CITATION_POLICY = "document-section-v1"
+
+
+def strip_citations(answer: str) -> str:
+    """Keep citation metadata out of answer correctness scoring."""
+    return re.sub(
+        r"\[\d+\]", "", CITATION_RE.sub("", answer)
+    ).strip()
+
+
+def cited_evidence(
+    item: dict,
+    answer: str,
+    context: str | None,
+) -> str | None:
+    """Return cited evidence if exact headers exist and at least one matches gold."""
+
+    gold = item.get("gold")
+
+    if not item.get("answerable", True) or not gold or not context:
+        return None
+
+    if is_refusal(strip_citations(answer)):
+        return None
+
+    citations = list(CITATION_RE.finditer(answer))
+
+    if not citations or len(citations) != len(
+        re.findall(r"\[\d+\]", answer)
+    ):
+        return None
+
+    headers = [
+        m for m in CITATION_RE.finditer(context)
+        if (m.start() == 0 or context[m.start() - 1] == "\n")
+        and (m.end() == len(context) or context[m.end()] == "\n")
+    ]
+
+    passages = {}
+
+    for i, header in enumerate(headers):
+        end = (
+            headers[i + 1].start()
+            if i + 1 < len(headers)
+            else len(context)
+        )
+
+        passages[header.group(0)] = context[
+            header.start():end
+        ].strip()
+
+    if any(c.group(0) not in passages for c in citations):
+        return None
+
+    if not any(
+        c.group("source").removesuffix(".pdf") == gold["doc"]
+        and gold["section"].casefold()
+        in c.group("section").casefold()
+        for c in citations
+    ):
+        return None
+
+    return "\n\n".join(
+        dict.fromkeys(passages[c.group(0)] for c in citations)
+    )
+
+
+def score_citation_support(
+    item: dict,
+    answer: str,
+    context: str | None,
+    judge,
+) -> int:
+    """Require a correct answer supported by the cited passages alone."""
+
+    evidence = cited_evidence(item, answer, context)
+
+    if evidence is None:
+        return 0
+
+    grade = judge.grade(
+        item["question"],
+        item["answer"],
+        strip_citations(answer),
+        evidence,
+    )
+
+    if (
+        grade.get("correct") not in (0, 1)
+        or grade.get("faithful") not in (0, 1)
+    ):
+        raise ValueError("Invalid citation judge score")
+
+    return int(
+        grade["correct"] == 1
+        and grade["faithful"] == 1
     )
 
 # ---------------------------------------------------------------- LLM judge

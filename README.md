@@ -276,3 +276,32 @@ from other retrieval failures.
 
 The metric is reported for dense, BM25 and hybrid
 retrieval alongside Hit@K and MRR@10.
+
+## Citation accuracy
+
+Citation evaluation is performed on answerable RAG questions.
+
+Citation match verifies that all citation headers correspond
+exactly to retrieved passages and that at least one citation
+matches the gold document and section.
+
+Citation accuracy additionally uses the LLM judge to evaluate
+correctness and faithfulness using only the cited passages,
+rather than the entire retrieved context.
+
+Missing citations, fabricated citations and false refusals
+receive a score of zero.
+
+Citation metadata is removed before automatic key-fact
+correctness scoring to prevent filenames, page numbers
+and section titles from inflating the result.
+
+Legacy experiments without the updated citation policy
+and the LLM-only baseline are excluded from citation evaluation.
+
+Judge coverage is reported alongside citation accuracy.
+Final comparisons require complete coverage.
+
+Limitations include dependence on verified gold references,
+strict citation formatting and the reliability of the LLM
+judge. Multiple cited passages are assessed jointly.
