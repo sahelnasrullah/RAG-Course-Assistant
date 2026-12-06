@@ -147,4 +147,3 @@ def test_regulation_chunk_labels_preserved(pdf):
         assert chunk.text.startswith(
             f"[{pdf.stem.replace('_', ' ')} | {chunk.section}]\n"
         )
-

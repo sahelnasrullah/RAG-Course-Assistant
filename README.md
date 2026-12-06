@@ -229,3 +229,27 @@ eval/
 notebooks/            Colab notebook
 tests/                pytest suite
 ```
+
+## Generation prompt and citation policy
+
+The RAG system uses a fixed system prompt that instructs the LLM to:
+
+- Answer exclusively from retrieved context.
+- Use evidence from the requested course.
+- Cite the passage number, document filename, page and section.
+- Avoid invented or unsupported citations.
+- Explicitly refuse when the required information is absent.
+
+The expected citation format is:
+
+`[1] (source: DV2658_syllabus.pdf, page 2, section: Assessment and grading)`
+
+Generation uses temperature-zero behavior for reproducibility.
+The Hugging Face backend implements greedy decoding with
+`do_sample=False`, while the Ollama backend sets `temperature=0`.
+
+The LLM-only baseline does not receive retrieved passages.
+
+The updated prompt and decoding configuration are verified by
+automated unit tests. Final model compliance with the citation
+policy is evaluated separately through citation accuracy.
