@@ -96,6 +96,43 @@ def gold_rank(item: dict, chunks: list[dict]) -> int | None:
             return rank
     return None
 
+def _course_code(document: str) -> str | None:
+    """Extract a BTH course code from a syllabus filename or document ID."""
+    match = re.match(
+        r"^([A-Z]{2}\d{4})(?![A-Z0-9])",
+        document,
+        re.IGNORECASE,
+    )
+    return match.group(1).upper() if match else None
+
+
+def course_retrieval_status(item: dict, chunks: list[dict]) -> str | None:
+    """Classify the top result for answerable syllabus questions only."""
+    if not item.get("answerable", True):
+        return None
+
+    expected = _course_code(
+        (item.get("gold") or {}).get("doc", "")
+    )
+
+    if expected is None:
+        return None
+
+    if not chunks:
+        return "no_result"
+
+    actual = _course_code(
+        chunks[0]["id"].split(":", 1)[0]
+    )
+
+    if actual is None:
+        return "non_syllabus"
+
+    return (
+        "correct_course"
+        if actual == expected
+        else "wrong_course"
+    )
 
 # ---------------------------------------------------------------- LLM judge
 JUDGE_PROMPT = """You are grading a question-answering system about university documents.

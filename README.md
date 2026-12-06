@@ -253,3 +253,26 @@ The LLM-only baseline does not receive retrieved passages.
 The updated prompt and decoding configuration are verified by
 automated unit tests. Final model compliance with the citation
 policy is evaluated separately through citation accuracy.
+
+## Course confusion rate
+
+Course confusion measures how often the highest-ranked
+retrieved passage belongs to the wrong course syllabus.
+
+The metric is calculated as:
+
+Course confusion rate = wrong-course top-1 results /
+all answerable syllabus questions.
+
+The expected course is extracted from the gold document
+identifier in the evaluation dataset.
+
+Questions about regulations and unanswerable questions
+are excluded from this metric.
+
+Non-syllabus top-1 results and empty retrieval results
+are reported separately to distinguish course confusion
+from other retrieval failures.
+
+The metric is reported for dense, BM25 and hybrid
+retrieval alongside Hit@K and MRR@10.

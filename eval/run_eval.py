@@ -20,7 +20,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from rag import config  # noqa: E402
-from rag.evaluation import auto_correct, gold_rank, is_refusal, keyfact_recall  # noqa: E402
+from rag.evaluation import (  # noqa: E402
+    auto_correct,
+    course_retrieval_status,
+    gold_rank,
+    is_refusal,
+    keyfact_recall,
+)
 
 QUESTIONS = ROOT / "eval" / "questions.json"
 RESULTS = ROOT / "eval" / "results"
@@ -40,31 +46,95 @@ def write_rows(path: Path, rows: list[dict]) -> None:
 
 
 # ---------------------------------------------------------------- retrieval
+
 def cmd_retrieval(args) -> None:
     from rag.retrieve import Retriever
 
     r = Retriever()
     qs = [q for q in load_questions(args.limit) if q.get("gold")]
+
     lines = [
         f"# Retrieval results\n",
-        f"{len(qs)} answerable questions, {len(r.ids)} chunks, embedding model `{config.EMBED_MODEL}`.\n",
-        "| Mode | Hit@1 | Hit@3 | Hit@5 | MRR@10 |",
-        "|---|---|---|---|---|",
+        f"{len(qs)} answerable questions, {len(r.ids)} chunks, "
+        f"embedding model `{config.EMBED_MODEL}`.\n",
+        "| Mode | Hit@1 | Hit@3 | Hit@5 | MRR@10 | "
+        "Course confusion | Non-syllabus top-1 | No result |",
+        "|---|---|---|---|---|---|---|---|",
     ]
-    misses = {}
-    for mode in ("dense", "bm25", "hybrid"):
-        ranks = [gold_rank(q, r.search(q["question"], 10, mode)) for q in qs]
-        hit = lambda k: sum(1 for x in ranks if x and x <= k) / len(ranks)  # noqa: E731
-        mrr = sum(1 / x for x in ranks if x) / len(ranks)
-        lines.append(f"| {mode} | {hit(1):.2f} | {hit(3):.2f} | {hit(5):.2f} | {mrr:.2f} |")
-        misses[mode] = [(q["id"], x) for q, x in zip(qs, ranks) if not x or x > config.TOP_K]
-    lines.append(f"\nQuestions whose gold chunk is not in the top {config.TOP_K}:\n")
-    for mode, m in misses.items():
-        lines.append(f"- {mode}: " + (", ".join(f"{i} (rank {x or '>10'})" for i, x in m) or "none"))
-    RESULTS.mkdir(parents=True, exist_ok=True)
-    (RESULTS / "retrieval.md").write_text("\n".join(lines) + "\n")
-    print("\n".join(lines))
 
+    misses = {}
+
+    for mode in ("dense", "bm25", "hybrid"):
+        retrieved = [
+            r.search(q["question"], 10, mode)
+            for q in qs
+        ]
+
+        ranks = [
+            gold_rank(q, chunks)
+            for q, chunks in zip(qs, retrieved)
+        ]
+
+        statuses = [
+            course_retrieval_status(q, chunks)
+            for q, chunks in zip(qs, retrieved)
+        ]
+
+        eligible = [
+            status for status in statuses
+            if status is not None
+        ]
+
+        hit = lambda k: sum(
+            1 for x in ranks if x and x <= k
+        ) / len(ranks)
+
+        mrr = sum(1 / x for x in ranks if x) / len(ranks)
+
+        lines.append(
+            f"| {mode} | {hit(1):.2f} | {hit(3):.2f} | "
+            f"{hit(5):.2f} | {mrr:.2f} "
+            f"| {_pct([s == 'wrong_course' for s in eligible])} "
+            f"| {_pct([s == 'non_syllabus' for s in eligible])} "
+            f"| {_pct([s == 'no_result' for s in eligible])} |"
+        )
+
+        misses[mode] = [
+            (q["id"], x)
+            for q, x in zip(qs, ranks)
+            if not x or x > config.TOP_K
+        ]
+
+    lines.append(
+        "\nCourse confusion: wrong-course top-1 results divided "
+        "by all answerable syllabus questions. Non-syllabus and "
+        "empty top-1 results are reported separately."
+    )
+
+    lines.append(
+        f"\nQuestions whose gold chunk is not in the top "
+        f"{config.TOP_K}:\n"
+    )
+
+    for mode, m in misses.items():
+        lines.append(
+            f"- {mode}: "
+            + (
+                ", ".join(
+                    f"{i} (rank {x or '>10'})"
+                    for i, x in m
+                )
+                or "none"
+            )
+        )
+
+    RESULTS.mkdir(parents=True, exist_ok=True)
+
+    (RESULTS / "retrieval.md").write_text(
+        "\n".join(lines) + "\n"
+    )
+
+    print("\n".join(lines))
 
 # ---------------------------------------------------------------- generation
 def cmd_generate(args) -> None:
