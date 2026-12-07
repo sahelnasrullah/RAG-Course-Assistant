@@ -104,13 +104,12 @@ def cmd_generate(args) -> None:
 
 # ---------------------------------------------------------------- judge
 def cmd_judge(args) -> None:
-    from rag.evaluation import GeminiJudge
+    from rag.evaluation import get_judge
 
     config.load_dotenv()
-    key = os.getenv("GEMINI_API_KEY")
-    if not key:
-        raise SystemExit("Set GEMINI_API_KEY (environment or .env) to use the judge.")
-    judge = GeminiJudge(key, config.JUDGE_MODEL)
+    if config.JUDGE_BACKEND == "gemini" and not os.getenv("GEMINI_API_KEY"):
+        raise SystemExit("Set GEMINI_API_KEY (environment or .env) to use the Gemini judge.")
+    judge = get_judge()
 
     out = RESULTS / f"{args.tag}.jsonl"
     rows = read_rows(out)
@@ -118,10 +117,11 @@ def cmd_judge(args) -> None:
     for row in rows:
         if "judge" in row and not args.force:
             continue
+        row.pop("judge", None)  # add this line: a failed row is re-graded on the next run
         q = qs[row["id"]]
         try:
             row["judge"] = judge.grade(q["question"], q["answer"], row["answer"], row["context"])
-            row["judge"]["model"] = judge.model
+            row["judge"]["model"] = config.JUDGE_MODEL
         except Exception as e:  # keep going; the row is retried on the next run
             print(f"[{row['id']}/{row['system']}] judge failed: {e}", flush=True)
             continue

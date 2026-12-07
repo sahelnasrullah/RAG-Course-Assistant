@@ -176,3 +176,58 @@ class GeminiJudge:
             question=question, reference=reference, answer=answer,
             context_block=context_block, faithful_spec=f_spec, faithful_def=f_def,
         ))
+    
+
+def _extract_json(text: str):
+    """Local models often add prose or ```json fences around the JSON."""
+    text = re.sub(r"```(?:json)?", "", text)
+    start = min((i for i in (text.find("{"), text.find("[")) if i != -1), default=-1)
+    if start == -1:
+        raise json.JSONDecodeError("no JSON found", text, 0)
+    obj, _ = json.JSONDecoder().raw_decode(text[start:])
+    return obj
+
+
+class HFJudge(GeminiJudge):
+    """Local judge via transformers (e.g. Qwen2.5-14B-Instruct on an A100).
+
+    Inherits grade() from GeminiJudge, so the prompt and the grading
+    logic are identical for both judges. Only the model call differs.
+    """
+
+    def __init__(self, model_name: str):
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        self.model_name = model_name
+        self.torch = torch
+        self.tok = AutoTokenizer.from_pretrained(model_name)
+        self.model = AutoModelForCausalLM.from_pretrained(
+            model_name, dtype=torch.bfloat16, device_map="auto"
+        )
+        self.model.eval()
+
+    def _call(self, prompt: str) -> dict:
+        messages = [
+            {"role": "system", "content": "You are a strict grader. Reply with a single JSON object only."},
+            {"role": "user", "content": prompt},
+        ]
+        inputs = self.tok.apply_chat_template(
+            messages, add_generation_prompt=True, return_tensors="pt", return_dict=True
+        ).to(self.model.device)
+        with self.torch.no_grad():
+            out = self.model.generate(**inputs, max_new_tokens=500, do_sample=False)
+        text = self.tok.decode(out[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
+        return _as_grade(_extract_json(text))
+
+
+def get_judge():
+    """Pick the judge from RAG_JUDGE_BACKEND / RAG_JUDGE_MODEL."""
+    import os
+    from . import config
+
+    if config.JUDGE_BACKEND == "hf":
+        return HFJudge(config.JUDGE_MODEL)
+    if config.JUDGE_BACKEND == "gemini":
+        return GeminiJudge(os.environ["GEMINI_API_KEY"], config.JUDGE_MODEL)
+    raise ValueError(f"Unknown judge backend: {config.JUDGE_BACKEND}")
