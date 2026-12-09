@@ -38,3 +38,25 @@ may exist at bth.se.
   assignment descriptions) is not included.
 - To add a document, put the PDF in `data/`, add a row here, and run `rag ingest`.
 - The "collected" dates for the first three files are taken from the file modification date.
+
+## Public course catalogue entries (located during final review, 2026-12-09)
+
+These are public BTH entry pages, not necessarily the exact historical download URLs. The archived PDF files and registration/version identifiers above are authoritative for the experiments. The web-printed PDFs contain truncated syllabus URLs; exact original URLs could not be established for all six documents. Current web pages may describe newer course occasions or revisions.
+
+| Course code | Public BTH catalogue page |
+|---|---|
+| DV2658 | <https://www.bth.se/english/education/courses-and-course-packages/generative-artificial-intelligence-6-credits?occasion=457f98ea-dcfa-11f0-9c75-3eadee7541a5> |
+| DV2618 | <https://www.bth.se/english/education/courses-and-course-packages/applied-artificial-intelligence-75-credits?occasion=664e5321-9eb9-11ec-b670-a9e8b254406a> |
+| DV2646 | <https://www.bth.se/english/education/courses-and-course-packages/deep-machine-learning-6-credits?occasion=31474e78-6c43-11ef-8528-b9857ed1423e> |
+| MS1415 | <https://www.bth.se/english/education/courses-and-course-packages/robust-methods-6-credits> |
+| MS2506 | <https://www.bth.se/english/education/courses-and-course-packages/bayesian-statistics-6-credits?occasion=010bb4c9-6c37-11ef-8528-b9857ed1423e> |
+| PA2595 | <https://www.bth.se/english/education/courses-and-course-packages/machine-learning-engineering-6-credits?occasion=a2a3dda0-6ace-11ef-8528-b9857ed1423e> |
+
+See [the dataset and extraction review](../eval/DATASET_REVIEW.md) for source checks and remaining verification limitations.
+
+Two direct syllabus link targets located on the public catalogue (not verified as the original collected versions):
+
+- DV2618: <https://bth.azure-api.net/lindplan/courseplanbycode?code=BNMLM&lang=en&semester=20262>
+- DV2646: <https://bth.azure-api.net/lindplan/courseplanbycode?code=BE4CU&lang=en&semester=20271>
+
+The link targets were not retrievable during this review; version matching is unconfirmed.
