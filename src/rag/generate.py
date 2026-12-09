@@ -95,7 +95,11 @@ class OllamaGenerator:
             "model": self.model_name,
             "messages": messages,
             "stream": False,
-            "options": {"temperature": 0},
+            "options": {
+                "temperature": 0,
+                "num_predict": config.MAX_NEW_TOKENS,
+                "num_ctx": 4096,
+            },
         }).encode()
         req = urllib.request.Request(
             f"{config.OLLAMA_URL}/api/chat", data=body, headers={"Content-Type": "application/json"}
