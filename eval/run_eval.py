@@ -191,21 +191,27 @@ def cmd_generate(args) -> None:
 # ---------------------------------------------------------------- judge
 
 def cmd_judge(args) -> None:
-    from rag.evaluation import GeminiJudge
+    from rag.evaluation import get_judge
 
     config.load_dotenv()
 
-    key = os.getenv("GEMINI_API_KEY")
-
-    if not key:
+    if (
+        config.JUDGE_BACKEND == "gemini"
+        and not os.getenv("GEMINI_API_KEY")
+    ):
         raise SystemExit(
-            "Set GEMINI_API_KEY (environment or .env) to use the judge."
+            "Set GEMINI_API_KEY to use the Gemini judge."
         )
 
-    judge = GeminiJudge(key, config.JUDGE_MODEL)
+    judge = get_judge()
 
     out = RESULTS / f"{args.tag}.jsonl"
     rows = read_rows(out)
+
+    if not rows:
+        raise SystemExit(
+            f"No generated answers found: {out}"
+        )
 
     qs = {q["id"]: q for q in load_questions()}
 
@@ -218,40 +224,74 @@ def cmd_judge(args) -> None:
             and row.get("citation_policy") == CITATION_POLICY
         )
 
-        if not args.force and "judge" in row and (
-            not needs_citation or "citation_accuracy" in row
+        same_judge = (
+            row.get("judge", {}).get("model")
+            == config.JUDGE_MODEL
+            and row.get("judge", {}).get("backend")
+            == config.JUDGE_BACKEND
+        )
+
+        if (
+            not args.force
+            and same_judge
+            and (
+                not needs_citation
+                or "citation_accuracy" in row
+            )
         ):
             continue
 
         try:
-            if args.force or "judge" not in row:
+            if args.force or not same_judge:
+                row.pop("judge", None)
                 row.pop("citation_accuracy", None)
                 row.pop("citation_judge_model", None)
 
-                row["judge"] = judge.grade(
+                grade = judge.grade(
                     q["question"],
                     q["answer"],
                     strip_citations(row["answer"]),
                     row["context"],
                 )
 
-                row["judge"]["model"] = judge.model
+                if grade.get("correct") not in (0, 1):
+                    raise ValueError(
+                        "Invalid judge correctness score"
+                    )
+
+                if row["context"] is None:
+                    grade["faithful"] = None
+
+                elif grade.get("faithful") not in (0, 1):
+                    raise ValueError(
+                        "Invalid judge faithfulness score"
+                    )
+
+                grade["model"] = config.JUDGE_MODEL
+                grade["backend"] = config.JUDGE_BACKEND
+
+                row["judge"] = grade
 
             if needs_citation:
-                row["citation_accuracy"] = score_citation_support(
-                    q,
-                    row["answer"],
-                    row["context"],
-                    judge,
+                row["citation_accuracy"] = (
+                    score_citation_support(
+                        q,
+                        row["answer"],
+                        row["context"],
+                        judge,
+                    )
                 )
 
-                row["citation_judge_model"] = judge.model
+                row["citation_judge_model"] = (
+                    config.JUDGE_MODEL
+                )
 
         except Exception as e:
             write_rows(out, rows)
 
             print(
-                f"[{row['id']}/{row['system']}] judge failed: {e}",
+                f"[{row['id']}/{row['system']}] "
+                f"judge failed: {e}",
                 flush=True,
             )
 
@@ -260,7 +300,8 @@ def cmd_judge(args) -> None:
         write_rows(out, rows)
 
         print(
-            f"[{row['id']}/{row['system']}] {row['judge']}",
+            f"[{row['id']}/{row['system']}] "
+            f"{row['judge']}",
             flush=True,
         )
 
@@ -461,7 +502,7 @@ def cmd_report(args) -> None:
         "could not find / does not know the answer. "
         "False refusal: share of answerable questions incorrectly refused "
         "(lower is better). "
-        "Judge columns: graded by Gemini against the reference answer "
+        "Judge columns: graded by the configured LLM judge against the reference answer "
         "(correct) and the retrieved context (faithful)."
     )
 
