@@ -1,231 +1,138 @@
-# RAG Course Assistant
+# RAG Course Assistant — DV2658
 
-A Retrieval-Augmented Generation (RAG) assistant that answers students' questions about
-university course documents (course syllabi and study regulations at Blekinge Institute of
-Technology), using only open-source models that run locally.
+A retrieval-augmented question-answering assistant for English BTH course syllabi and study regulations. The project compares Qwen2.5 models with and without retrieved document context.
 
-Real output from the evaluation run (`Qwen2.5-3B-Instruct` on CPU):
+## Architecture
 
-```
-Q: How many assignments does the DV2658 course have?
-RAG:      Based on the information provided in the syllabus, there is 1 assignment mode for
-          the DV2658 course, which is worth 3 credits. [1]
-          (source [1]: DV2658_syllabus.pdf p.2 | Assessment and grading)
-LLM only: The DV2658 course typically has 4 assignments.
-
-Q: What is the maximum length of a deferment of studies at BTH?
-RAG:      The maximum length of a deferment of studies at BTH is 18 months unless there are
-          exceptional reasons for an extension. [...] [1][2]
-LLM only: The maximum length of deferment of studies at BTH (Blekinge Institute of Technology)
-          is typically 2 years.
+```text
+8 PDF snapshots → PyMuPDF extraction → section-aware chunks (150)
+                     → E5 embeddings / ChromaDB + BM25
+Question → dense + BM25 reciprocal rank fusion → top-4 passages
+         → Qwen2.5 instruction model → answer, citation or refusal
+Baseline: same generation model, without retrieval
 ```
 
-## How it works
+- Course-aware chunk prefixes include course code, official name and section. Table cells are labeled with column headers; long sections use 1200-character chunks with 200-character overlap.
+- Embeddings: `intfloat/e5-base-v2`; ChromaDB cosine similarity; BM25 lexical retrieval; reciprocal rank fusion (hybrid).
+- Generation: context-only prompt, complete citation headers, explicit refusal when evidence is unavailable. HF greedy decoding or Ollama temperature zero, maximum 300 generated tokens; Ollama context 4096.
+- Citations are model-generated, distinct from the CLI's printed retrieval sources.
 
-```
-PDFs ──► parse (PyMuPDF) ──► section chunks ──► embeddings (e5-base-v2) ──► Chroma
-                                    └──────────► BM25 keyword index
-question ──► hybrid retrieval (dense + BM25, Reciprocal Rank Fusion) ──► top-4 chunks
-         ──► prompt "answer ONLY from the context, cite passages, otherwise refuse"
-         ──► open-source LLM (Qwen2.5-Instruct via transformers, or Ollama) ──► answer + sources
-```
+## Fixed data and evaluation
 
-| Step | Choice | Why |
-|---|---|---|
-| PDF parsing | PyMuPDF with font information | Headings are detected as bold lines, so each chunk is one document section (e.g. *Assessment and grading*). Tables are rebuilt row by row (`2510 \| Assignment \| 3 credits \| A-F`), and running headers/footers, page numbers and the table of contents are removed. |
-| Chunking | One section per chunk, long sections split at ~1200 chars with 200 overlap | Keeps a fact and its heading together. Every chunk is prefixed with `[document \| section]`. |
-| Embeddings | `intfloat/e5-base-v2` | Best of four models we compared on our questions (bge-small, bge-base, all-mpnet). |
-| Vector store | ChromaDB (persistent, cosine) | Simple and local. |
-| Keyword search | BM25 with light plural stemming and stop words | Exact terms such as "assignment", "Ladok", "deferment" are matched reliably. |
-| Fusion | Reciprocal Rank Fusion | Neither method alone was enough (see results). |
-| LLM | `Qwen/Qwen2.5-3B-Instruct` on CPU (bf16), `Qwen2.5-7B-Instruct` on a Colab GPU | Open-source, and small enough to run on a laptop. |
+Six syllabi (DV2658, DV2618, DV2646, MS1415, MS2506, PA2595) and two regulations are bundled in `data/`. See [sources and versions](data/SOURCES.md). MS1415 is a future-effective revision; results apply to the archived snapshots, not necessarily current regulations.
 
-## Knowledge source (`data/`)
+`eval/questions.json`: 81 questions (72 answerable, 9 unanswerable): 26 single-fact, 15 table, 8 course-specific, 23 rule, 9 unanswerable. Answerable items have reference answers, key facts and gold document/section. The [dataset and extraction review](eval/DATASET_REVIEW.md) documents the AI-assisted source audit and limitations. Independent human question verification is not established by this audit.
 
-| File | Document |
-|---|---|
-| `DV2658_syllabus.pdf` | Course syllabus DV2658 Generative Artificial Intelligence, Dnr BTH-4.1.14-0213-2025 |
-| `BTH_Study_administrative_rules.pdf` | [Study administrative rules for preparatory education and first- and second-cycle education](https://www.bth.se/download/18.7a47adda195b297cd34f318/1743070838602/Studieadministrativa-regler_per_220124_en.pdf) |
-| `BTH_Modes_of_Assessment.pdf` | [Modes of Assessment and Assessed Components at BTH](https://www.bth.se/download/18.7a47adda195b297cd34f23c/1743070580999/Modes_of_Assessment_and_Assessed_Components_at_BTH.pdf) |
+## Quick start
 
-To add documents, put more PDFs in `data/` and run `rag ingest` again. Give each file a
-descriptive name, because the file name is used as the document label in every chunk.
+### Google Colab
 
-## Setup
+Open [notebooks/colab_demo.ipynb](notebooks/colab_demo.ipynb) in Google Colab, select T4 GPU and run all cells. The notebook uses the experiment snapshot `636206f1f843a92d488be70339f7adc8f3a1b7ae`, executes the pipeline with Hugging Face Qwen2.5-1.5B, and reconstructs the full Ollama evaluation tables from archived records. Full experiment reproduction is available through `RUN_FULL_OLLAMA`. The live Hugging Face results are separate from the archived quantized-model comparison. The preceding notebook revision was executed successfully on T4 (group-reported).
 
-Requires Python 3.10+ (tested with 3.12).
+### Local Windows CMD (Python 3.11)
 
-```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt     # CPU-only torch; see the comment in the file for GPU
-pip install -e . --no-deps          # installs the `rag` command
-rag ingest                          # build the index from data/*.pdf
+```cmd
+ git clone https://github.com/sahelnasrullah/RAG-Course-Assistant.git
+ cd RAG-Course-Assistant
+ git checkout 636206f1f843a92d488be70339f7adc8f3a1b7ae
+ py -3.11 -m venv .venv
+ .venv\Scripts\activate.bat
+ python -m pip install --upgrade pip
+ python -c "from pathlib import Path; p=Path('requirements.txt'); Path('.venv/requirements-local.txt').write_text(p.read_text(encoding='utf-8').replace('numpy==2.5.5', 'numpy==2.4.6'), encoding='utf-8')"
+ python -m pip install -r .venv\requirements-local.txt
+ python -m pip install -e . --no-deps
+ rag ingest
+ python -m pytest -q
 ```
 
-The first run downloads the embedding model (~0.4 GB) and the LLM (~6 GB for the 3B model).
-The 3B model needs about 8 GB of free RAM.
+The original NumPy 2.5.5 pin is not compatible with Python 3.11; the local requirements copy uses 2.4.6. For other Python versions, check compatibility. The local experiments used CPU PyTorch for embeddings and Ollama for GPU generation. Install [Ollama](https://ollama.com/) separately and start its local server (`ollama serve`); a portable installation was used on Windows.
 
-## Usage
-
-```bash
-rag search "What are the entry requirements for DV2658?"   # retrieved chunks only (fast, no LLM)
-rag ask "How long can a deferment of studies last?"         # RAG answer with sources
-rag ask --no-rag "How many credits is DV2658?"              # same LLM without retrieval (baseline)
-rag chat                                                    # interactive
-rag ask --mode dense -k 6 "..."                             # change retrieval mode / top-k
+```cmd
+set "RAG_LLM_BACKEND=ollama"
+set "RAG_LLM_MODEL=qwen2.5:3b"
+set "RAG_OLLAMA_URL=http://127.0.0.1:11434"
+set "RAG_TOP_K=4"
+set "RAG_RETRIEVAL_MODE=hybrid"
+set "RAG_MAX_NEW_TOKENS=300"
+ollama pull qwen2.5:3b
+rag search "How many credits is the assignment in DV2658 worth?"
+rag ask "How many credits is the assignment in DV2658 worth?"
+rag ask --no-rag "How many credits is the assignment in DV2658 worth?"
+rag ask "In which room is DV2658 taught?"
 ```
 
-Settings are environment variables (see [`src/rag/config.py`](src/rag/config.py)), for example:
+## Reproduction
 
-```bash
-RAG_LLM_MODEL=Qwen/Qwen2.5-1.5B-Instruct rag ask "..."      # smaller, faster model
-RAG_LLM_BACKEND=ollama RAG_LLM_MODEL=llama3.1:8b rag ask "..."   # use a local Ollama server
+Final experiment hardware: RTX 3070 (8 GB VRAM), Ryzen 7 3700X, 32 GB RAM, Windows, Python 3.11, Ollama 0.40.21. Models: quantized Qwen2.5 1.5B, 3B and 7B; Qwen2.5-14B judge (CPU/GPU offloading). All four models use Q4_K_M quantization. Recorded model IDs: 1.5B `65ec06548149`, 3B `357c53fb659c`, 7B `845dbda0ea48`, 14B `7cdf5a0187d5`. Judge options: temperature 0, 500 max output tokens, 4096 context. A 14B judge requires more memory than the 8 GB GPU alone can provide.
+
+Run the commands below with an active environment and a running Ollama server. Use fresh tags for new experiments to avoid mixing old and new results.
+
+```cmd
+python eval/run_eval.py retrieval
+ollama pull qwen2.5:1.5b
+ollama pull qwen2.5:3b
+ollama pull qwen2.5:7b
+ollama pull qwen2.5:14b
+set "RAG_LLM_MODEL=qwen2.5:1.5b"
+python eval/run_eval.py generate --tag reproduction_1_5b
+ollama stop qwen2.5:1.5b
+set "RAG_LLM_MODEL=qwen2.5:3b"
+python eval/run_eval.py generate --tag reproduction_3b
+ollama stop qwen2.5:3b
+set "RAG_LLM_MODEL=qwen2.5:7b"
+python eval/run_eval.py generate --tag reproduction_7b
+ollama stop qwen2.5:7b
+set "RAG_JUDGE_BACKEND=ollama"
+set "RAG_JUDGE_MODEL=qwen2.5:14b"
+python eval/run_eval.py judge --tag reproduction_1_5b
+python eval/run_eval.py judge --tag reproduction_3b
+python eval/run_eval.py judge --tag reproduction_7b
+python eval/run_eval.py report --tag reproduction_1_5b --tag reproduction_3b --tag reproduction_7b
 ```
 
-**Google Colab (GPU):** open [`notebooks/colab_demo.ipynb`](notebooks/colab_demo.ipynb) and
-choose a T4 GPU runtime. It runs the same code with `Qwen2.5-7B-Instruct`.
+The generator also supports Hugging Face (`RAG_LLM_BACKEND=hf` with an HF model ID). The judge supports `ollama`, `hf` and `gemini` (the last requires a private API key). For HF judge device mapping, install `accelerate`; a BF16 14B model requires substantially more memory.
 
-## Evaluation
+## Archived results (9 December 2026)
 
-[`eval/questions.json`](eval/questions.json) holds 51 questions with reference answers that we
-checked by hand against the documents:
+486 generated answers and 486 judge evaluations, plus 216 answerable RAG citation scores. All three experiments use the same 81 questions and document collection. Rebuild the combined report without model inference:
 
-- 22 about the DV2658 syllabus, 16 about the study rules and 7 about the modes of assessment.
-- 6 questions that are **not answerable** from the documents (e.g. "Who is the examiner?"), which
-  test whether the system admits it does not know.
-
-Every answerable question lists its *key facts* (with accepted alternative phrasings) and the
-*gold* document section that contains the answer.
-
-```bash
-python eval/run_eval.py retrieval                  # Hit@k / MRR of dense, BM25, hybrid
-python eval/run_eval.py generate --tag qwen2.5-3b  # RAG and LLM-only answers (resumable)
-python eval/run_eval.py judge --tag qwen2.5-3b     # optional LLM judge, needs GEMINI_API_KEY in .env
-python eval/run_eval.py report                     # eval/results/summary.md
+```cmd
+python eval/run_eval.py report --tag rtx3070_q4_1_5b_v1 --tag rtx3070_q4_3b_v1 --tag rtx3070_q4_7b_v1
 ```
 
-The evaluation uses these metrics:
+[Retrieval report](eval/results/retrieval.md) · [Full generation report](eval/results/summary.md) · [1.5B raw results](eval/results/rtx3070_q4_1_5b_v1.jsonl) · [3B raw results](eval/results/rtx3070_q4_3b_v1.jsonl) · [7B raw results](eval/results/rtx3070_q4_7b_v1.jsonl)
 
-- **Retrieval:** Hit@k (the gold section is among the top k chunks) and MRR.
-- **Correct (auto):** a deterministic check that the answer contains *all* key facts. For
-  unanswerable questions, the answer counts as correct only if the system refuses.
-- **Correct / Faithful (judge):** `gemini-3.5-flash-lite` grades each answer against the
-  reference answer (correct). For RAG answers, it also checks whether every claim is supported
-  by the retrieved context (faithful). The judge lists the unsupported claims before it scores.
-  It never generates answers; it only grades them.
+| Retrieval | Hit@1 | Hit@3 | Hit@5 | MRR@10 | Course confusion |
+|---|---:|---:|---:|---:|---:|
+| Dense | .58 | .81 | .92 | .72 | 15/49 |
+| BM25 | .75 | .90 | .93 | .82 | 1/49 |
+| Hybrid | .74 | .94 | .97 | .84 | 7/49 |
 
-## Results
-
-All runs were on a laptop CPU (no GPU), with hybrid retrieval and k = 4. Full per-question
-answers are in [`eval/results/summary.md`](eval/results/summary.md), and the raw rows, including
-the retrieved context and the judge's reasons, are in `eval/results/*.jsonl`.
-
-### Retrieval (45 answerable questions, 79 chunks)
-
-| Mode | Hit@1 | Hit@3 | Hit@5 | MRR@10 |
-|---|---|---|---|---|
-| dense (e5-base-v2) | 0.80 | 0.98 | 1.00 | 0.89 |
-| BM25 | 0.84 | 0.98 | 1.00 | 0.91 |
-| **hybrid (RRF)** | **1.00** | **1.00** | **1.00** | **1.00** |
-
-Dense and keyword retrieval each fail on different questions, and fusing them puts the gold
-section first for every question. Two early fixes mattered:
-
-- **BM25:** without plural stemming, "assignments" never matched "Assignment", and the
-  examination table ranked 11th out of 14 chunks.
-- **Embeddings:** the first embedding model (bge-small) ranked the examination table 7th.
-
-### Answers: RAG vs. the same LLM without retrieval
-
-| Model | System | Correct (auto, 45 answerable) | Refused (6 unanswerable) | Correct (judge, all 51) | Faithful to context (judge) | Avg latency (CPU) |
+| Model | Auto correctness RAG / baseline (72) | Judge correctness RAG / baseline (81) | RAG faithfulness (81) | RAG correct refusal (9) | RAG false refusal (72) | Strict citation accuracy (72) |
 |---|---|---|---|---|---|---|
-| Qwen2.5-3B-Instruct | **RAG** | **93%** (42/45) | **100%** (6/6) | **92%** (47/51) | 94% (48/51) | 22.0 s |
-| Qwen2.5-3B-Instruct | LLM only | 13% (6/45) | 17% (1/6) | 14% (7/51) | n/a | 8.0 s |
-| Qwen2.5-1.5B-Instruct | RAG | 89% (40/45) | 67% (4/6) | 88% (45/51) | 94% (48/51) | 9.6 s |
-| Qwen2.5-1.5B-Instruct | LLM only | 13% (6/45) | 67% (4/6) | 25% (13/51) | n/a | 7.5 s |
+| 1.5B | 62/72 / 7/72 | 64/81 / 10/81 | 60/81 | 3/9 | 0/72 | 0/72 |
+| 3B | 61/72 / 5/72 | 72/81 / 26/81 | 69/81 | 9/9 | 4/72 | 0/72 |
+| 7B | 64/72 / 12/72 | 75/81 / 18/81 | 75/81 | 9/9 | 5/72 | 20/72 |
 
-- **RAG raises correctness from about 14% to about 92%.** Without retrieval, the model
-  hallucinates specific numbers with confidence. Examples: "The DV2658 course typically has
-  4 assignments", a deferment "is typically 2 years" (the rules say 18 months), and "The
-  Assignment module in DV2658 is typically worth 10 credits".
-- **Refusing when the answer is not there works with the 3B model:** it refused all 6
-  unanswerable questions. The 1.5B model, given context, invented answers for 2 of them
-  ("DV2658 syllabus contains 1 lecture"; a presentation date of "February 28, 2025", which is
-  actually the date the syllabus starts to apply). The bigger model follows the grounding
-  instruction better. The LLM-only "refusals" are generic replies such as "I couldn't find
-  any specific information on a course called DV2658", which come from not knowing the course
-  at all, not from checking a source.
-- **The automatic metric is reliable:** it agrees with the Gemini judge on 191 of 204 answers
-  (94%). The disagreements are hedged guesses ("it is often English") and paraphrased
-  definitions.
+### Metrics and limitations
 
-### Error analysis (Qwen2.5-3B + RAG)
+- Hit@K and MRR@10 use the first matching gold document/section; they are section-level proxies, not guarantees of sufficient evidence. Course confusion is wrong-course top-1 results divided by all 49 answerable syllabus questions; non-syllabus and empty results are separate.
+- Auto correctness uses all required key-fact groups for answerable questions; refusal is phrase-based for unanswerable questions. False refusal measures refusals on answerable items. Per-type reports include coverage.
+- Judge correctness compares the answer to its reference; faithfulness checks retrieved context for RAG (refusals count as faithful). Citation match requires exact retrieved headers and at least one gold document/section match. Citation accuracy additionally grades correctness and support using only the cited passages. Missing or invalid citations score zero. Coverage is complete for the archived experiments.
+- Hybrid retrieved the gold section in the top four for 68/72 answerable questions; `dl03`, `ml02`, `cs01`, `cs02` were missed. Wrong-course table interpretation (`ai04`) and generation errors despite correct evidence (`dv04`) also occurred. `ma06` illustrates context split across sections. The two smaller models failed the strict citation format on every answerable RAG answer; 7B matched 23/72 and achieved support score 20/72.
+- Keyword matching can accept misleading numeric substrings or reject paraphrases. The 14B judge sometimes accepts answerable-question refusals or unsupported details. Thus judge scores are not ground-truth human accuracy. The dataset includes ambiguous questions, old regulations and a future-effective syllabus. Independent human verification of all reference answers remains unconfirmed. Results reflect this small fixed collection and quantized configurations; do not compare directly with older CPU experiments on a different benchmark.
 
-Every wrong RAG answer had the correct chunk at rank 1, so all errors happened in generation,
-not retrieval:
+## Tests and repository layout
 
-1. **Mixing general rules with course-specific facts (dv04, dv18).** When asked about the
-   grading scale of the DV2658 Assignment, the model answered with BTH's general three-point
-   scale G/Ux/U from the regulations chunk, instead of A-F from the syllabus table. Both chunks
-   were in the context. The same weakness appeared in manual testing, this time inside the
-   table itself. Asked "How many credits is the Course Project worth, and how is it graded?",
-   the model answered "3 credits … A-F", reading the grade from the Assignment row (the
-   correct grade is G-U). A likely fix is to label every cell with its column name
-   (`Module: Course Project | Credit: 3 credits | Grade: G-U`), so a small model doesn't have
-   to line up columns.
-2. **A list split across chunks (ma06).** The sentence "the following components … are not
-   recommended as credit-bearing" sits at the end of the *Workshop* section. The list itself
-   (Defence, Method, Theory) consists of the next three sections, so the model answered
-   "Workshops".
-3. **Mixing in a neighbouring passage (ma05).** A correct description of on-campus exams also
-   included "conducted simultaneously at all affiliated institutions", which belongs to the
-   National Examination section. Only the judge caught this; the key-fact check did not.
+`python -m pytest -q` — 79 passed in the integrated Windows environment.
 
-Possible improvements:
-
-- Add the neighbouring chunks of a retrieved chunk to the context ("small-to-big" retrieval).
-- Rank course-syllabus chunks above general regulations for course-specific questions.
-- Use a larger LLM (7B on Colab).
-
-### Limitations
-
-- The question set was written by us after reading the documents, so it is easier than real
-  student questions, and the corpus has only three documents. The perfect hybrid retrieval
-  score should be read with that in mind.
-- The parser is tuned to BTH's PDF layout (bold headings, simple tables).
-- Each configuration was run once (greedy decoding, so it is deterministic). The judge
-  (`gemini-3.5-flash-lite`) is a much smaller model than a human grader. We spot-checked its
-  disagreements with the automatic metric by hand.
-
-## Tests
-
-```bash
-python -m pytest -q
-```
-
-The tests cover:
-
-- PDF parsing on the real documents (section detection, table rows, wrapped headings,
-  header/footer and table-of-contents removal).
-- Chunk splitting, BM25 tokenisation and prompt construction.
-- The evaluation scoring functions and the consistency of the question set.
-- Retrieval on a freshly built index, which downloads the embedding model but not the LLM.
-
-## Project layout
-
-```
-data/                 source PDFs
-src/rag/
-  config.py           all settings (env-overridable)
-  ingest.py           PDF -> sections -> chunks -> embeddings -> Chroma (+ chunks.json for BM25)
-  retrieve.py         dense, BM25 and hybrid (RRF) retrieval
-  generate.py         prompt + LLM backends (transformers / Ollama)
-  evaluation.py       scoring helpers and the Gemini judge
-  cli.py              `rag` command
-eval/
-  questions.json      test set
-  run_eval.py         evaluation runner
-  results/            retrieval.md, summary.md, per-run answers (*.jsonl)
-notebooks/            Colab notebook
-tests/                pytest suite
+```text
+data/                 PDF snapshots and source manifest
+src/rag/              configuration, extraction, retrieval, generation, evaluation, CLI
+eval/questions.json   frozen benchmark
+eval/DATASET_REVIEW.md source audit and known limitations
+eval/run_eval.py      retrieval, generation, judge and reporting runner
+eval/results/        raw results and reports
+notebooks/           executable Colab notebook
+tests/               automated tests
 ```

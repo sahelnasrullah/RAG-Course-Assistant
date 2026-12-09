@@ -61,17 +61,23 @@ def contains_phrase(text: str, phrase: str) -> bool:
         pattern += r"(?![\w])"
     return re.search(pattern, normalize(text)) is not None
 
-
 def keyfact_recall(answer: str, must_include: list[list[str]]) -> float:
-    """Fraction of key facts present. Each fact is a list of accepted alternatives."""
+    """Fraction of key facts present, excluding citation metadata."""
+
+    answer = strip_citations(answer)
+
     if not must_include:
         return 1.0
-    hits = sum(any(contains_phrase(answer, alt) for alt in fact) for fact in must_include)
+
+    hits = sum(
+        any(contains_phrase(answer, alt) for alt in fact)
+        for fact in must_include
+    )
+
     return hits / len(must_include)
 
-
 def is_refusal(answer: str) -> bool:
-    ans = normalize(answer)
+    ans = normalize(strip_citations(answer))
     return any(m in ans for m in REFUSAL_MARKERS)
 
 
@@ -96,6 +102,148 @@ def gold_rank(item: dict, chunks: list[dict]) -> int | None:
             return rank
     return None
 
+def _course_code(document: str) -> str | None:
+    """Extract a BTH course code from a syllabus filename or document ID."""
+    match = re.match(
+        r"^([A-Z]{2}\d{4})(?![A-Z0-9])",
+        document,
+        re.IGNORECASE,
+    )
+    return match.group(1).upper() if match else None
+
+
+def course_retrieval_status(item: dict, chunks: list[dict]) -> str | None:
+    """Classify the top result for answerable syllabus questions only."""
+    if not item.get("answerable", True):
+        return None
+
+    expected = _course_code(
+        (item.get("gold") or {}).get("doc", "")
+    )
+
+    if expected is None:
+        return None
+
+    if not chunks:
+        return "no_result"
+
+    actual = _course_code(
+        chunks[0]["id"].split(":", 1)[0]
+    )
+
+    if actual is None:
+        return "non_syllabus"
+
+    return (
+        "correct_course"
+        if actual == expected
+        else "wrong_course"
+    )
+
+# Complete citation format produced by format_context().
+CITATION_RE = re.compile(
+    r"\[(?P<number>\d+)\] \(source: (?P<source>[^\n]+?), "
+    r"page (?P<page>\d+), section: "
+    r"(?P<section>(?:[^()\n]|\([^()\n]*\))+)\)"
+)
+
+CITATION_POLICY = "document-section-v1"
+
+
+def strip_citations(answer: str) -> str:
+    """Keep citation metadata out of answer correctness scoring."""
+    return re.sub(
+        r"\[\d+\]", "", CITATION_RE.sub("", answer)
+    ).strip()
+
+
+def cited_evidence(
+    item: dict,
+    answer: str,
+    context: str | None,
+) -> str | None:
+    """Return cited evidence if exact headers exist and at least one matches gold."""
+
+    gold = item.get("gold")
+
+    if not item.get("answerable", True) or not gold or not context:
+        return None
+
+    if is_refusal(strip_citations(answer)):
+        return None
+
+    citations = list(CITATION_RE.finditer(answer))
+
+    if not citations or len(citations) != len(
+        re.findall(r"\[\d+\]", answer)
+    ):
+        return None
+
+    headers = [
+        m for m in CITATION_RE.finditer(context)
+        if (m.start() == 0 or context[m.start() - 1] == "\n")
+        and (m.end() == len(context) or context[m.end()] == "\n")
+    ]
+
+    passages = {}
+
+    for i, header in enumerate(headers):
+        end = (
+            headers[i + 1].start()
+            if i + 1 < len(headers)
+            else len(context)
+        )
+
+        passages[header.group(0)] = context[
+            header.start():end
+        ].strip()
+
+    if any(c.group(0) not in passages for c in citations):
+        return None
+
+    if not any(
+        c.group("source").removesuffix(".pdf") == gold["doc"]
+        and gold["section"].casefold()
+        in c.group("section").casefold()
+        for c in citations
+    ):
+        return None
+
+    return "\n\n".join(
+        dict.fromkeys(passages[c.group(0)] for c in citations)
+    )
+
+
+def score_citation_support(
+    item: dict,
+    answer: str,
+    context: str | None,
+    judge,
+) -> int:
+    """Require a correct answer supported by the cited passages alone."""
+
+    evidence = cited_evidence(item, answer, context)
+
+    if evidence is None:
+        return 0
+
+    grade = judge.grade(
+        item["question"],
+        item["answer"],
+        strip_citations(answer),
+        evidence,
+    )
+
+    if (
+        grade.get("correct") not in (0, 1)
+        or grade.get("faithful") not in (0, 1)
+    ):
+        raise ValueError("Invalid citation judge score")
+
+    return int(
+        grade["correct"] == 1
+        and grade["faithful"] == 1
+    )
 
 # ---------------------------------------------------------------- LLM judge
 JUDGE_PROMPT = """You are grading a question-answering system about university documents.
@@ -176,3 +324,126 @@ class GeminiJudge:
             question=question, reference=reference, answer=answer,
             context_block=context_block, faithful_spec=f_spec, faithful_def=f_def,
         ))
+
+def _extract_json(text: str):
+    """Local models often add prose or ```json fences around the JSON."""
+    text = re.sub(r"```(?:json)?", "", text)
+    start = min((i for i in (text.find("{"), text.find("[")) if i != -1), default=-1)
+    if start == -1:
+        raise json.JSONDecodeError("no JSON found", text, 0)
+    obj, _ = json.JSONDecoder().raw_decode(text[start:])
+    return obj
+
+
+class HFJudge(GeminiJudge):
+    """Local judge via transformers (e.g. Qwen2.5-14B-Instruct on an A100).
+
+    Inherits grade() from GeminiJudge, so the prompt and the grading
+    logic are identical for both judges. Only the model call differs.
+    """
+
+    def __init__(self, model_name: str):
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        self.model_name = model_name
+        self.torch = torch
+        self.tok = AutoTokenizer.from_pretrained(model_name)
+        self.model = AutoModelForCausalLM.from_pretrained(
+            model_name, dtype=torch.bfloat16, device_map="auto"
+        )
+        self.model.eval()
+
+    def _call(self, prompt: str) -> dict:
+        messages = [
+            {"role": "system", "content": "You are a strict grader. Reply with a single JSON object only."},
+            {"role": "user", "content": prompt},
+        ]
+        inputs = self.tok.apply_chat_template(
+            messages, add_generation_prompt=True, return_tensors="pt", return_dict=True
+        ).to(self.model.device)
+        with self.torch.no_grad():
+            out = self.model.generate(**inputs, max_new_tokens=500, do_sample=False)
+        text = self.tok.decode(out[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
+        return _as_grade(_extract_json(text))
+
+class OllamaJudge(GeminiJudge):
+    """Local quantized LLM judge using the Ollama API."""
+
+    def __init__(self, model_name: str):
+        self.model = model_name
+
+    def _call(self, prompt: str) -> dict:
+        from . import config
+
+        body = json.dumps({
+            "model": self.model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are a strict grader. "
+                        "Reply with a single JSON object only."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": prompt,
+                },
+            ],
+            "stream": False,
+            "format": "json",
+            "options": {
+                "temperature": 0,
+                "num_predict": 500,
+                "num_ctx": 4096,
+            },
+        }).encode("utf-8")
+
+        req = urllib.request.Request(
+            f"{config.OLLAMA_URL}/api/chat",
+            data=body,
+            headers={
+                "Content-Type": "application/json"
+            },
+        )
+
+        with urllib.request.urlopen(
+            req, timeout=300
+        ) as response:
+            result = json.loads(response.read())
+
+        grade = _as_grade(
+            _extract_json(result["message"]["content"])
+        )
+
+        if grade.get("correct") not in (0, 1):
+            raise ValueError("Invalid correctness score")
+
+        if "faithful" not in grade or (
+            grade["faithful"] not in (0, 1, None)
+        ):
+            raise ValueError("Invalid faithfulness score")
+
+        return grade
+
+def get_judge():
+    """Select the configured evaluation judge."""
+    import os
+    from . import config
+
+    if config.JUDGE_BACKEND == "ollama":
+        return OllamaJudge(config.JUDGE_MODEL)
+
+    if config.JUDGE_BACKEND == "hf":
+        return HFJudge(config.JUDGE_MODEL)
+
+    if config.JUDGE_BACKEND == "gemini":
+        return GeminiJudge(
+            os.environ["GEMINI_API_KEY"],
+            config.JUDGE_MODEL,
+        )
+
+    raise ValueError(
+        f"Unknown judge backend: {config.JUDGE_BACKEND}"
+    )

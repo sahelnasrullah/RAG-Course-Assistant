@@ -33,8 +33,8 @@ MAX_NEW_TOKENS = int(os.getenv("RAG_MAX_NEW_TOKENS", 300))
 LLM_DTYPE = os.getenv("RAG_LLM_DTYPE", "auto")  # auto | float32 | bfloat16 | float16
 
 # Evaluation judge (only used by eval/run_eval.py judge; needs GEMINI_API_KEY).
+JUDGE_BACKEND = os.getenv("RAG_JUDGE_BACKEND", "gemini")  # gemini | hf
 JUDGE_MODEL = os.getenv("RAG_JUDGE_MODEL", "gemini-3.5-flash-lite")
-
 
 def load_dotenv(path: Path = ROOT / ".env") -> None:
     """Minimal .env loader (KEY=VALUE lines); never overrides real env vars."""
