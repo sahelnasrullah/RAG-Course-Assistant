@@ -426,7 +426,7 @@ class OllamaJudge(GeminiJudge):
             raise ValueError("Invalid faithfulness score")
 
         return grade
-        
+
 def get_judge():
     """Select the configured evaluation judge."""
     import os
